@@ -4,11 +4,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.inovace.template.common.Constants;
 import com.inovace.template.domain.dto.LogBodyDto;
+import com.inovace.template.domain.dto.LogObjectDto;
 import com.inovace.template.domain.dto.LogResponseDto;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 
+import java.util.List;
 import java.util.stream.Collectors;
 
 @Service
@@ -32,46 +34,15 @@ public class GeminiLogAnalysisImpl implements LogAnalysisService {
 
     public LogResponseDto analyzeLogs(LogBodyDto logBody) {
         try {
-            String formattedLogs = logBody.getLogs().stream()
-                    .map(log -> String.format("[%s] %s %s: %s",
-                            log.getTimestamp(),
-                            log.getLevel(),
-                            log.getService(),
-                            log.getMessage()))
-                    .collect(Collectors.joining("\n"));
+            String formattedLogs = logFormatter(logBody.getLogs());
 
-            String prompt = """
-                You are an expert SRE. Identify recurring errors, unusual patterns, or potential causal relationships by analyzing the following logs and return a JSON object\s
-                matching this structure:\s
-                {
-                "summary": "High level summary",
-                "keyErrorSignatures": ["error 1", "error 2"],
-                "recommendation": "Technical fix"
-                }
-                Rules:
-                - No explanation
-                - No markdown
-                - Only JSON
+            String prompt = generatePrompt(formattedLogs);
 
-                LOG DATA:
-                %s
-                """.formatted(formattedLogs);
-
-            String requestBody = """
-                {
-                  "contents": [
-                    {
-                      "parts": [
-                        { "text": "%s" }
-                      ]
-                    }
-                  ]
-                }
-                """.formatted(prompt.replace("\"", "\\\""));
+            String requestBody = generateRequestBody(prompt);
 
             String response = webClient.post()
                     .uri(uriBuilder -> uriBuilder
-                            .path("/v1/models/"+chatOptionsModel+":generateContent")
+                            .path(Constants.GOOGLE_LLM_API_VERSION+chatOptionsModel+":generateContent")
                             .queryParam("key", apiKey)
                             .build())
                     .header("Content-Type", "application/json")
@@ -95,5 +66,54 @@ public class GeminiLogAnalysisImpl implements LogAnalysisService {
         } catch (Exception e) {
             throw new RuntimeException("Failed to analyze logs", e);
         }
+    }
+
+    public String logFormatter(List<LogObjectDto> logs) {
+        return logs.stream()
+                .map(log -> String.format("[%s] %s %s: %s",
+                        log.getTimestamp(),
+                        log.getLevel(),
+                        log.getService(),
+                        log.getMessage()))
+                .collect(Collectors.joining("\n"));
+    }
+
+    public String generatePrompt(String formattedLogs) {
+        String promptIntro = """
+                You are an expert SRE. Identify recurring errors, unusual patterns, or potential causal relationships by analyzing the following logs and return a JSON object\s
+                matching this structure:\s
+                {
+                "summary": "High level summary",
+                "keyErrorSignatures": ["error 1", "error 2"],
+                "recommendation": "Technical fix"
+                }
+                Rules:
+                - No explanation
+                - No markdown
+                - Only JSON
+
+                LOG DATA:
+                %s
+                """;
+        String finalPrompt = promptIntro.formatted(formattedLogs);
+        System.out.println(finalPrompt);
+        return finalPrompt;
+    }
+
+    public String generateRequestBody(String prompt) {
+        String intialRequest = """
+                {
+                  "contents": [
+                    {
+                      "parts": [
+                        { "text": "%s" }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        String requestBody = intialRequest.formatted(prompt.replace("\"", "\\\""));
+        System.out.println(requestBody);
+        return requestBody;
     }
 }
