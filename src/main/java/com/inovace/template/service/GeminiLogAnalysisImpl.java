@@ -3,6 +3,7 @@ package com.inovace.template.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.inovace.template.common.Constants;
+import com.inovace.template.common.util.AnalysisHelper;
 import com.inovace.template.domain.dto.LogBodyDto;
 import com.inovace.template.domain.dto.LogObjectDto;
 import com.inovace.template.domain.dto.LogResponseDto;
@@ -17,28 +18,29 @@ import java.util.stream.Collectors;
 public class GeminiLogAnalysisImpl implements LogAnalysisService {
 
     private final WebClient webClient;
-    private final ObjectMapper objectMapper;
+    private final AnalysisHelper analysisHelper;
 
-    @Value("${gemini.api-key}")
+    @Value("${gemini.api.key}")
     private String apiKey;
 
     @Value("${gemini.chat.options.model}")
     private String chatOptionsModel;
 
-    public GeminiLogAnalysisImpl(WebClient.Builder builder, ObjectMapper objectMapper) {
+    public GeminiLogAnalysisImpl(WebClient.Builder builder,
+                                 AnalysisHelper analysisHelper) {
         this.webClient = builder
                 .baseUrl(Constants.GOOGLE_LLM_URL)
                 .build();
-        this.objectMapper = objectMapper;
+        this.analysisHelper = analysisHelper;
     }
 
     public LogResponseDto analyzeLogs(LogBodyDto logBody) {
         try {
-            String formattedLogs = logFormatter(logBody.getLogs());
+            String formattedLogs = analysisHelper.logFormatter(logBody.getLogs());
 
-            String prompt = generatePrompt(formattedLogs);
+            String prompt = analysisHelper.generatePrompt(formattedLogs);
 
-            String requestBody = generateRequestBody(prompt);
+            String requestBody = analysisHelper.generateRequestBody(prompt);
 
             String response = webClient.post()
                     .uri(uriBuilder -> uriBuilder
@@ -51,69 +53,10 @@ public class GeminiLogAnalysisImpl implements LogAnalysisService {
                     .bodyToMono(String.class)
                     .block();
 
-            JsonNode root = objectMapper.readTree(response);
-            String content = root
-                    .path("candidates")
-                    .get(0)
-                    .path("content")
-                    .path("parts")
-                    .get(0)
-                    .path("text")
-                    .asText();
-
-            return objectMapper.readValue(content, LogResponseDto.class);
+            return analysisHelper.responseMapper(response);
 
         } catch (Exception e) {
             throw new RuntimeException("Failed to analyze logs", e);
         }
-    }
-
-    public String logFormatter(List<LogObjectDto> logs) {
-        return logs.stream()
-                .map(log -> String.format("[%s] %s %s: %s",
-                        log.getTimestamp(),
-                        log.getLevel(),
-                        log.getService(),
-                        log.getMessage()))
-                .collect(Collectors.joining("\n"));
-    }
-
-    public String generatePrompt(String formattedLogs) {
-        String promptIntro = """
-                You are an expert SRE. Identify recurring errors, unusual patterns, or potential causal relationships by analyzing the following logs and return a JSON object\s
-                matching this structure:\s
-                {
-                "summary": "High level summary",
-                "keyErrorSignatures": ["error 1", "error 2"],
-                "recommendation": "Technical fix"
-                }
-                Rules:
-                - No explanation
-                - No markdown
-                - Only JSON
-
-                LOG DATA:
-                %s
-                """;
-        String finalPrompt = promptIntro.formatted(formattedLogs);
-        System.out.println(finalPrompt);
-        return finalPrompt;
-    }
-
-    public String generateRequestBody(String prompt) {
-        String intialRequest = """
-                {
-                  "contents": [
-                    {
-                      "parts": [
-                        { "text": "%s" }
-                      ]
-                    }
-                  ]
-                }
-                """;
-        String requestBody = intialRequest.formatted(prompt.replace("\"", "\\\""));
-        System.out.println(requestBody);
-        return requestBody;
     }
 }
